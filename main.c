@@ -7,18 +7,18 @@
 #define VERSION "0.2.0"
 
 static void print_usage(void) {
-    printf("ohbobi d -- personal diary v%s\n", VERSION);
+    printf("ohbobidft -- personal diary v%s\n", VERSION);
     printf("Usage:\n");
-    printf("  ohbobi d              Show entries grid (default)\n");
-    printf("  ohbobi d ne           New entry (default: tomorrow)\n");
-    printf("  ohbobi d ne -w        New entries for the week\n");
-    printf("  ohbobi d ne -d DATE   New entry for DATE\n");
-    printf("  ohbobi d se           Show entries grid\n");
-    printf("  ohbobi d se -d DATE   Show grid starting at DATE\n");
-    printf("  ohbobi d ee           Edit existing entry\n");
-    printf("  ohbobi d ee -d DATE   Edit entry for DATE\n");
-    printf("  ohbobi d -h, --help   Show this help\n");
-    printf("  ohbobi d -v, --version Show version\n");
+    printf("  ohbobidft              Show entries grid (default)\n");
+    printf("  ohbobidft ne           New entry (default: tomorrow)\n");
+    printf("  ohbobidft ne -w        New entries for the week\n");
+    printf("  ohbobidft ne -d DATE   New entry for DATE\n");
+    printf("  ohbobidft se           Show entries grid\n");
+    printf("  ohbobidft se -d DATE   Show grid starting at DATE\n");
+    printf("  ohbobidft ee           Edit existing entry\n");
+    printf("  ohbobidft ee -d DATE   Edit entry for DATE\n");
+    printf("  ohbobidft -h, --help   Show this help\n");
+    printf("  ohbobidft -v, --version Show version\n");
     printf("\nData directory: %s\n", storage_dir());
 }
 
@@ -38,7 +38,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "--version") == 0) {
-        printf("ohbobi d (diary) v%s\n", VERSION);
+        printf("ohbobidft (diary) v%s\n", VERSION);
         return 0;
     }
 
