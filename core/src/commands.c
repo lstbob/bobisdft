@@ -34,8 +34,11 @@ static bool entry_day_interactive(Date date, bool *skipped) {
     if (entry_exists(date)) {
         DiaryEntry existing;
         entry_clear(&existing);
-        load_entry(date, &existing);
-        print_entry(&existing, "Existing entry");
+        if (load_entry(date, &existing)) {
+            print_entry(&existing, "Existing entry");
+        } else {
+            printf("warning: the saved entry for %s is damaged and cannot be shown\n", date_str);
+        }
         entry_free(&existing);
 
         if (!confirm("Overwrite existing entry")) {
@@ -146,8 +149,31 @@ static Date prompt_date(void) {
     return prompt_date_default(date_tomorrow());
 }
 
+static int parse_date_flag(int argc, char *argv[], int start, Date *out) {
+    for (int i = start; i < argc; i++) {
+        if (strcmp(argv[i], "-d") != 0) continue;
+        if (i + 1 >= argc) {
+            fprintf(stderr, "error: -d needs a date\n");
+            return -1;
+        }
+        if (!parse_date(argv[i + 1], out)) {
+            fprintf(stderr, "error: could not parse date '%s'\n", argv[i + 1]);
+            return -1;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static bool has_flag(int argc, char *argv[], const char *flag) {
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], flag) == 0) return true;
+    }
+    return false;
+}
+
 int cmd_ne(int argc, char *argv[]) {
-    bool weekly = (argc >= 3 && strcmp(argv[2], "-w") == 0);
+    bool weekly = has_flag(argc, argv, "-w");
 
     if (weekly) {
         Date start = date_today();
@@ -156,58 +182,50 @@ int cmd_ne(int argc, char *argv[]) {
 
         int planned = 0;
         int skipped = 0;
+        int failed = 0;
         for (int i = 0; i < 7; i++) {
             Date d = add_days(start, i);
             bool was_skipped = false;
             if (!entry_day_interactive(d, &was_skipped)) {
                 if (was_skipped) skipped++;
+                else failed++;
             } else {
                 planned++;
             }
         }
         printf("\nWeekly entries complete: %d days written, %d days kept existing.\n",
                planned, skipped);
-    } else {
-        Date target = prompt_date();
-        entry_day_interactive(target, NULL);
+        return failed > 0 ? 1 : 0;
     }
 
+    Date specified;
+    int has_date = parse_date_flag(argc, argv, 2, &specified);
+    if (has_date < 0) return 1;
+
+    Date target = has_date ? specified : prompt_date();
+    bool skipped = false;
+    if (!entry_day_interactive(target, &skipped) && !skipped) return 1;
     return 0;
-}
-
-static void load_entries_for_month(int year, int month, DiaryEntry *out, int *count) {
-    Date start = {year, month, 1};
-    int dim = 31;
-    if (month == 2) {
-        dim = ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) ? 29 : 28;
-    } else if (month == 4 || month == 6 || month == 9 || month == 11) {
-        dim = 30;
-    }
-    Date end = {year, month, dim};
-
-    Date dates[31];
-    int found = list_entries_in_range(start, end, dates, 31);
-    *count = 0;
-    for (int i = 0; i < found && *count < 31; i++) {
-        if (load_entry(dates[i], &out[*count])) {
-            (*count)++;
-        }
-    }
 }
 
 int cmd_se(int argc, char *argv[]) {
     Date cursor = date_today();
     ViewMode view = VIEW_DAILY;
 
-    if (argc >= 4 && strcmp(argv[2], "-d") == 0) {
-        Date d;
-        if (parse_date(argv[3], &d)) {
-            cursor = d;
-        }
-    }
+    Date specified;
+    int has_date = parse_date_flag(argc, argv, 2, &specified);
+    if (has_date < 0) return 1;
+    if (has_date) cursor = specified;
 
-    raw_mode_enable();
-    atexit(raw_mode_disable);
+    if (!raw_mode_enable()) {
+        fprintf(stderr, "error: the viewer needs an interactive terminal\n");
+        return 1;
+    }
+    static bool exit_hook_set = false;
+    if (!exit_hook_set) {
+        atexit(raw_mode_disable);
+        exit_hook_set = true;
+    }
 
     int running = 1;
     while (running) {
@@ -236,10 +254,10 @@ int cmd_se(int argc, char *argv[]) {
                 for (int i = 0; i < 7; i++) {
                     Date d = add_days(start, i);
                     entry_clear(&entries[i]);
-                    entries[i].date = d;
                     if (load_entry(d, &entries[i])) {
                         count++;
                     }
+                    entries[i].date = d;
                 }
                 if (count == 0) {
                     printf("\n  " ANSI_BOLD ANSI_CYAN "Weekly View" ANSI_RESET "\n\n");
@@ -251,15 +269,12 @@ int cmd_se(int argc, char *argv[]) {
                 break;
             }
             case VIEW_MONTHLY: {
-                DiaryEntry entries[31];
-                int count;
-                load_entries_for_month(cursor.year, cursor.month, entries, &count);
-                Date plan_dates[31];
-                for (int i = 0; i < count; i++) {
-                    plan_dates[i] = entries[i].date;
-                }
-                grid_draw_month(cursor.year, cursor.month, plan_dates, count, term);
-                for (int i = 0; i < count; i++) entry_free(&entries[i]);
+                int dim = days_in_month(cursor.year, cursor.month);
+                Date mstart = {cursor.year, cursor.month, 1};
+                Date mend = {cursor.year, cursor.month, dim};
+                Date entry_dates[31];
+                int found = list_entries_in_range(mstart, mend, entry_dates, 31);
+                grid_draw_month(cursor.year, cursor.month, entry_dates, found, term);
                 break;
             }
             default:
@@ -278,6 +293,9 @@ int cmd_se(int argc, char *argv[]) {
 
         int key = read_key();
         switch (key) {
+            case KEY_NONE:
+                running = 0;
+                break;
             case 'q':
             case KEY_ESC:
                 running = 0;
@@ -313,7 +331,7 @@ int cmd_se(int argc, char *argv[]) {
                 Date d = prompt_date_default(cursor);
                 if (entry_exists(d)) edit_entry_interactive(d);
                 else                 entry_day_interactive(d, NULL);
-                raw_mode_enable();
+                (void)raw_mode_enable();
                 break;
             }
             case KEY_RIGHT:
@@ -336,18 +354,9 @@ int cmd_se(int argc, char *argv[]) {
 
 int cmd_ee(int argc, char *argv[]) {
     Date target;
-
-    if (argc >= 4 && strcmp(argv[2], "-d") == 0) {
-        Date d;
-        if (parse_date(argv[3], &d)) {
-            target = d;
-        } else {
-            fprintf(stderr, "Could not parse date.\n");
-            return 1;
-        }
-    } else {
-        target = prompt_date();
-    }
+    int has_date = parse_date_flag(argc, argv, 2, &target);
+    if (has_date < 0) return 1;
+    if (!has_date) target = prompt_date();
 
     if (!entry_exists(target)) {
         char ds[MAX_DATE_STR_LEN];
@@ -356,6 +365,5 @@ int cmd_ee(int argc, char *argv[]) {
         return 1;
     }
 
-    edit_entry_interactive(target);
-    return 0;
+    return edit_entry_interactive(target) ? 0 : 1;
 }

@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 static int tests_run = 0;
 static int tests_failed = 0;
@@ -19,7 +21,6 @@ static int tests_failed = 0;
 
 static void test_init(void) {
     TEST("storage_init");
-    rmdir("test_data");
     ASSERT(storage_init(), "init should succeed");
     PASS();
 }
@@ -183,14 +184,122 @@ static void test_bogus_date_rejected(void) {
     PASS();
 }
 
+static void test_file_mode(void) {
+    TEST("saved file mode is 0600");
+    struct stat st;
+    ASSERT(stat("data/2026-07-04.bobisd", &st) == 0, "stat");
+    ASSERT_EQ((int)(st.st_mode & 0777), 0600, "mode");
+    PASS();
+}
+
+static void test_no_temp_left(void) {
+    TEST("no temp file stays after save");
+    DIR *dir = opendir("data");
+    ASSERT(dir, "opendir");
+    int found = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, ".tmp-", 5) == 0) found = 1;
+    }
+    closedir(dir);
+    ASSERT(!found, "temp file left behind");
+    PASS();
+}
+
+static void test_title_escape_stripped(void) {
+    TEST("title escape bytes are stripped on load");
+    Date d = {2026, 8, 19};
+    const char *path = "data/2026-08-19.bobisd";
+    write_raw_entry(path, d, "A\033[2JB", 0u, NULL, 0);
+
+    DiaryEntry loaded;
+    entry_clear(&loaded);
+    bool ok = load_entry(d, &loaded);
+    unlink(path);
+    ASSERT(ok, "load");
+    ASSERT_STR_EQ(loaded.title, "A[2JB", "title");
+    entry_free(&loaded);
+    PASS();
+}
+
+static void test_content_escape_stripped(void) {
+    TEST("content control bytes are stripped on load");
+    Date d = {2026, 8, 20};
+    const char body[] = "x\033]0;pwn\007y\n";
+    const char *path = "data/2026-08-20.bobisd";
+    write_raw_entry(path, d, "T", (uint32_t)(sizeof(body) - 1), body, sizeof(body) - 1);
+
+    DiaryEntry loaded;
+    entry_clear(&loaded);
+    bool ok = load_entry(d, &loaded);
+    unlink(path);
+    ASSERT(ok, "load");
+    ASSERT(strchr(loaded.content, 0x1B) == NULL, "no ESC");
+    ASSERT(strchr(loaded.content, 0x07) == NULL, "no BEL");
+    ASSERT(strchr(loaded.content, '\n') != NULL, "newline kept");
+    ASSERT_EQ(loaded.content_len, strlen(loaded.content), "length");
+    entry_free(&loaded);
+    PASS();
+}
+
+static void test_date_name_mismatch(void) {
+    TEST("rejects stored date that differs from file name");
+    Date stored = {2026, 8, 22};
+    const char *path = "data/2026-08-21.bobisd";
+    write_raw_entry(path, stored, "T", 0u, NULL, 0);
+
+    DiaryEntry loaded;
+    entry_clear(&loaded);
+    bool ok = load_entry((Date){2026, 8, 21}, &loaded);
+    unlink(path);
+    entry_free(&loaded);
+    ASSERT(!ok, "mismatch must be rejected");
+    PASS();
+}
+
+static void test_symlink_rejected(void) {
+    TEST("rejects symlink at entry path");
+    Date d = {2026, 8, 23};
+    write_raw_entry("data/2026-08-23-real.tmp", d, "T", 0u, NULL, 0);
+    ASSERT(symlink("2026-08-23-real.tmp", "data/2026-08-23.bobisd") == 0, "symlink");
+
+    DiaryEntry loaded;
+    entry_clear(&loaded);
+    bool ok = load_entry(d, &loaded);
+    bool exists = entry_exists(d);
+    entry_free(&loaded);
+    unlink("data/2026-08-23.bobisd");
+    unlink("data/2026-08-23-real.tmp");
+    ASSERT(!ok, "symlink must be rejected");
+    ASSERT(!exists, "symlink is not an existing entry");
+    PASS();
+}
+
+static void test_save_rejects_oversize(void) {
+    TEST("save rejects content_len above MAX_CONTENT_LEN");
+    DiaryEntry e;
+    entry_clear(&e);
+    e.date = (Date){2026, 8, 24};
+    snprintf(e.title, MAX_TITLE_LEN, "Big");
+    e.content = (char *)calloc(1, 8);
+    e.content_len = (size_t)MAX_CONTENT_LEN + 1;
+    bool saved = save_entry(&e);
+    e.content_len = 0;
+    entry_free(&e);
+    ASSERT(!saved, "oversize must be rejected");
+    ASSERT(!entry_exists((Date){2026, 8, 24}), "no file");
+    PASS();
+}
+
 static void test_cleanup(void) {
     TEST("cleanup");
     unlink("data/2026-07-04.bobisd");
-    rmdir("test_data");
+    rmdir("data");
     PASS();
 }
 
 int main(void) {
+    setenv("BOBISDFT_DATA_DIR", "data", 1);
     printf("storage tests:\n");
     test_init();
     test_save_and_load();
@@ -200,6 +309,13 @@ int main(void) {
     test_short_content_len();
     test_raw_roundtrip();
     test_bogus_date_rejected();
+    test_file_mode();
+    test_no_temp_left();
+    test_title_escape_stripped();
+    test_content_escape_stripped();
+    test_date_name_mismatch();
+    test_symlink_rejected();
+    test_save_rejects_oversize();
     test_cleanup();
 
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);
